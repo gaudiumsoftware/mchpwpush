@@ -35,13 +35,24 @@ steps:
   - name: tags
     image: alpine:3.22.2
     commands:
+      - apk add --no-cache git
       - |
         set -eu
+        # A imagem do primeiro passo também sai com esta tag única da execução: gateway e worker partem dela (BASE_IMAGE).
+        echo "ci-$${CI_PIPELINE_NUMBER}" >> .tags
         case "$${CI_PIPELINE_EVENT}" in
           tag)
             V="$${CI_COMMIT_TAG#v}"
             # Falha antes de publicar: o nome da tag vira tag Docker.
             printf '%s' "$${CI_COMMIT_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "Tag fora do formato vX.Y.Z[-sufixo]: $${CI_COMMIT_TAG}" >&2; exit 1; }
+            # Só publica release de commit que já está na branch principal.
+            git config --global --add safe.directory "$${CI_WORKSPACE}"
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch -q --unshallow origin "$${CI_REPO_DEFAULT_BRANCH}"
+            else
+              git fetch -q origin "$${CI_REPO_DEFAULT_BRANCH}"
+            fi
+            git merge-base --is-ancestor "$${CI_COMMIT_SHA}" "origin/$${CI_REPO_DEFAULT_BRANCH}" || { echo "O commit da tag $${CI_COMMIT_TAG} não está na $${CI_REPO_DEFAULT_BRANCH}: nada é publicado." >&2; exit 1; }
             echo "$${V}" >> .tags
             # Como no docker/metadata-action: major.minor e major só para versão final, e major nunca para 0.x.
             CORE="$${V%%-*}"
@@ -68,8 +79,8 @@ steps:
       cache_from: ghcr.io/gaudiumsoftware/mchpwpush:buildcache
       cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true
 
-  # TODO(duvida): Dockerfile.public-gateway e Dockerfile.worker partem de `FROM pglombardo/pwpush:latest` (imagem do upstream
-  # no Docker Hub), não da imagem do passo anterior. Mantido como no original; a ordem só reproduz o `needs`.
+  # Os Dockerfiles do gateway e do worker aceitam BASE_IMAGE (padrão: a imagem do upstream, como no original).
+  # Aqui ela aponta para a imagem recém-publicada, pela tag única ci-<número do pipeline>.
   - name: imagem-public-gateway
     image: woodpeckerci/plugin-docker-buildx:6.1.2
     depends_on: [imagem-pwpush]
@@ -77,6 +88,8 @@ steps:
       <<: *settings_comuns
       repo: ghcr.io/gaudiumsoftware/mchpwpush-public-gateway
       dockerfile: containers/docker/Dockerfile.public-gateway
+      build_args:
+        BASE_IMAGE: ghcr.io/gaudiumsoftware/mchpwpush:ci-${CI_PIPELINE_NUMBER}
       cache_from: ghcr.io/gaudiumsoftware/mchpwpush-public-gateway:buildcache
       cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush-public-gateway:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true
 
@@ -87,5 +100,7 @@ steps:
       <<: *settings_comuns
       repo: ghcr.io/gaudiumsoftware/mchpwpush-worker
       dockerfile: containers/docker/Dockerfile.worker
+      build_args:
+        BASE_IMAGE: ghcr.io/gaudiumsoftware/mchpwpush:ci-${CI_PIPELINE_NUMBER}
       cache_from: ghcr.io/gaudiumsoftware/mchpwpush-worker:buildcache
       cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush-worker:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true
