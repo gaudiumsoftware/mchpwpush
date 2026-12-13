@@ -1,0 +1,24 @@
+# Equivale a .github/workflows/ruby-tests.yml.
+when:
+  - event: [push, pull_request]
+    branch: master
+
+steps:
+  - name: testes
+    image: ruby:3.3.10-bookworm
+    environment:
+      BUNDLE_WITHOUT: development
+    commands:
+      # A imagem do Ruby não traz Node, e o build dos assets precisa do Node 20 (o original usava setup-node 20.x).
+      # Versão fixa e checksum conferido, pois o binário vem de fora da imagem.
+      - curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-x64.tar.xz
+      - echo "df770b2a6f130ed8627c9782c988fda9669fa23898329a61a871e32f965e007d  /tmp/node.tar.xz" | sha256sum -c -
+      - tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+      - npm install -g yarn@1.22.22
+      - gem install bundler
+      - bundle config path vendor/bundle
+      - bundle install --jobs 4 --retry 3
+      - yarn install --frozen-lockfile
+      - bin/rails assets:precompile RAILS_ENV=test
+      - bin/rails db:migrate RAILS_ENV=test
+      - bin/rails test

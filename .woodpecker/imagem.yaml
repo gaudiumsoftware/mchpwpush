@@ -1,0 +1,91 @@
+# Equivale a .github/workflows/docker-containers.yml: três imagens, em sequência (o original usava `needs`).
+# Eventos: tag v*.*.*, nightly (cron) e manual na branch principal.
+# O gatilho `pull_request_target` com a label `docker` (imagem pr-N-docker) não foi convertido: publicaria
+# imagem a partir de PR, o que o padrão da casa não faz.
+when:
+  - event: tag
+    ref: refs/tags/v*.*.*
+  # Diário, às 17:24 UTC ('24 17 * * *'). Cadastrar na interface do Woodpecker com o nome abaixo.
+  - event: cron
+    cron: pwpush-nightly
+    branch: master
+  - event: manual
+    branch: master
+
+variables:
+  - &settings_comuns
+    logins:
+      # O FROM dos Dockerfiles vem do Docker Hub: logado, o build não cai no limite de pull anônimo por IP.
+      - registry: https://index.docker.io/v1/
+        username:
+          from_secret: dockerhub_user
+        password:
+          from_secret: dockerhub_token
+    registry: ghcr.io
+    username:
+      from_secret: ghcr_user
+    password:
+      from_secret: ghcr_token
+    platforms: linux/amd64
+    provenance: false
+    tags_file: .tags
+    context: .
+
+steps:
+  - name: tags
+    image: alpine:3.22.2
+    commands:
+      - |
+        set -eu
+        case "$${CI_PIPELINE_EVENT}" in
+          tag)
+            V="$${CI_COMMIT_TAG#v}"
+            # Falha antes de publicar: o nome da tag vira tag Docker.
+            printf '%s' "$${CI_COMMIT_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "Tag fora do formato vX.Y.Z[-sufixo]: $${CI_COMMIT_TAG}" >&2; exit 1; }
+            echo "$${V}" >> .tags
+            # Como no docker/metadata-action: major.minor e major só para versão final, e major nunca para 0.x.
+            CORE="$${V%%-*}"
+            if [ "$${V}" = "$${CORE}" ]; then
+              MAJOR="$${CORE%%.*}"
+              REST="$${CORE#*.}"
+              echo "$${MAJOR}.$${REST%%.*}" >> .tags
+              if [ "$${MAJOR}" != "0" ]; then echo "$${MAJOR}" >> .tags; fi
+            fi
+            ;;
+          cron) echo nightly >> .tags ;;
+          manual) echo latest >> .tags ;;
+          *) echo "Evento inesperado: $${CI_PIPELINE_EVENT}" >&2; exit 1 ;;
+        esac
+        cat .tags
+
+  - name: imagem-pwpush
+    image: woodpeckerci/plugin-docker-buildx:6.1.2
+    depends_on: [tags]
+    settings:
+      <<: *settings_comuns
+      repo: ghcr.io/gaudiumsoftware/mchpwpush
+      dockerfile: containers/docker/Dockerfile
+      cache_from: ghcr.io/gaudiumsoftware/mchpwpush:buildcache
+      cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true
+
+  # TODO(duvida): Dockerfile.public-gateway e Dockerfile.worker partem de `FROM pglombardo/pwpush:latest` (imagem do upstream
+  # no Docker Hub), não da imagem do passo anterior. Mantido como no original; a ordem só reproduz o `needs`.
+  - name: imagem-public-gateway
+    image: woodpeckerci/plugin-docker-buildx:6.1.2
+    depends_on: [imagem-pwpush]
+    settings:
+      <<: *settings_comuns
+      repo: ghcr.io/gaudiumsoftware/mchpwpush-public-gateway
+      dockerfile: containers/docker/Dockerfile.public-gateway
+      cache_from: ghcr.io/gaudiumsoftware/mchpwpush-public-gateway:buildcache
+      cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush-public-gateway:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true
+
+  - name: imagem-worker
+    image: woodpeckerci/plugin-docker-buildx:6.1.2
+    depends_on: [imagem-pwpush]
+    settings:
+      <<: *settings_comuns
+      repo: ghcr.io/gaudiumsoftware/mchpwpush-worker
+      dockerfile: containers/docker/Dockerfile.worker
+      cache_from: ghcr.io/gaudiumsoftware/mchpwpush-worker:buildcache
+      cache_to: type=registry,ref=ghcr.io/gaudiumsoftware/mchpwpush-worker:buildcache,mode=max,compression=zstd,compression-level=3,force-compression=true,image-manifest=true,oci-mediatypes=true

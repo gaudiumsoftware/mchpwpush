@@ -1,0 +1,20 @@
+# Equivale a .github/workflows/lint-helm.yaml (só o lint; ver TODO abaixo).
+when:
+  - event: pull_request
+
+steps:
+  - name: lint-chart
+    # Traz ct, helm, yamllint e yamale. O original instalava Helm v3.12.1 e chart-testing pelas actions.
+    image: quay.io/helmpack/chart-testing:v3.12.0
+    commands:
+      # O ct compara com origin/<principal>; o clone do Woodpecker não garante essa referência.
+      - git fetch -q origin "$${CI_REPO_DEFAULT_BRANCH}:refs/remotes/origin/$${CI_REPO_DEFAULT_BRANCH}"
+      - changed=$(ct list-changed --config ./ct.yaml --target-branch "$${CI_REPO_DEFAULT_BRANCH}")
+      - |
+        if [ -n "$changed" ]; then
+          ct lint --config ./ct.yaml --target-branch "$${CI_REPO_DEFAULT_BRANCH}"
+        else
+          echo "Nenhum chart alterado: lint dispensado."
+        fi
+      # TODO(duvida): o original criava um cluster kind (helm/kind-action) e rodava `ct install`.
+      # Os passos do Woodpecker não têm daemon Docker; decidir se a infra libera isso para o repositório.
