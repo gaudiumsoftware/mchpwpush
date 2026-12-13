@@ -1,0 +1,20 @@
+# Equivale a .github/workflows/brakeman.yml.
+# O envio do SARIF ao Code Scanning (github/codeql-action/upload-sarif) é exclusivo do GitHub e não foi convertido:
+# o resultado fica no log do passo.
+when:
+  - event: [push, pull_request]
+    branch: master
+  # Semanal, às 04:20 UTC de quinta ('20 4 * * 4'). Cadastrar na interface do Woodpecker com o nome abaixo.
+  - event: cron
+    cron: brakeman-semanal
+    branch: master
+
+steps:
+  - name: brakeman
+    image: ruby:3.3.10-bookworm
+    # O original usava continue-on-error: o relatório não bloqueia o pipeline.
+    failure: ignore
+    commands:
+      - gem install brakeman --version 6.2.2
+      # Análise estática: não precisa do bundle instalado.
+      - brakeman --no-pager -q -f text .
